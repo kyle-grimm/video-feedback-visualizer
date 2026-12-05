@@ -395,8 +395,29 @@ function setPage(p) {
   build(); scaleStage();
 }
 // The WebGL canvas outlives layout rebuilds (its context, programs and camera texture stay); only its size changes.
+// object-fit: the 16:9 1080p render of the second-screen output (OUT_W x OUT_H) letterboxes in the portrait 9:16 screen.
 var glCanvas = document.createElement('canvas');
-glCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
+glCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain';
+// The render size the layout asks for (720 x 1280 or 1280 x 720); CW / CH are that, or 1920 x 1080 while the output
+// window is open on a second screen (applyRenderSize).
+var LAY_CW = 720, LAY_CH = 1280, OUT_W = 1920, OUT_H = 1080;
+// Second-screen output (section 8, "Second screen"): win / ctx the output window and its 2D context, details the
+// Window Management API's screen list once permitted, drive whether that window's frames run the render loop.
+var out = { win: null, ctx: null, details: null, drive: false, watch: 0 };
+// Set CW / CH for the layout and the second-screen output, and resize the canvas and the feedback history to match.
+// keep: carry the current image over (scaled) instead of starting from black, so opening or closing the output
+// doesn't blank the picture.
+function applyRenderSize(keep) {
+  var live = !!(out && out.win);
+  CW = live ? OUT_W : LAY_CW; CH = live ? OUT_H : LAY_CH;
+  if (glCanvas.width === CW && glCanvas.height === CH) return;
+  var ow = glCanvas.width, oh = glCanvas.height;
+  glCanvas.width = CW; glCanvas.height = CH;
+  if (typeof gl !== 'undefined' && gl && buffers) {
+    resizeTargets(keep ? [ow, oh] : null);
+    if (keep && !contextLost) { renderDisplayPass(); outDraw(); }   // resizing cleared the canvas; matters while frozen
+  }
+}
 
 // Screen: a bezel holding the WebGL canvas, no text. Double-click for fullscreen (there is no Full key).
 function makeScreen(x, y, w, h) {
@@ -504,10 +525,9 @@ function build() {
   builtKey = layoutKey();
   if (layoutEngine) layoutEngine.build(); else buildDefault(wantLand());
   stage.style.width = SW + 'px'; stage.style.height = SH + 'px';
-  if (glCanvas.width !== CW || glCanvas.height !== CH) {
-    glCanvas.width = CW; glCanvas.height = CH;
-    if (typeof gl !== 'undefined' && gl && buffers) resizeTargets();
-  }
+  LAY_CW = CW; LAY_CH = CH;
+  applyRenderSize(false);
+  makeOutKey();
   if (window.onPanelBuilt) window.onPanelBuilt();
 }
 
@@ -1409,6 +1429,7 @@ uniform float u_time;
 uniform sampler2D u_delayFrame;   // the Delay tap: the frame Delay frames further back
 uniform float u_delayMix;         // its share of the feedback read (0 when Delay is Live)
 uniform float u_diffuse;          // weight of each of the four diffusion taps
+uniform float u_diffusePx;        // their offset in pixels: 0.6 at 720p, scaled with the short side (0.9 at 1080p)
 uniform float u_dither;           // dither amplitude written into 8-bit slots (0 with half-float slots)
 uniform float u_frameSeed;
 
@@ -1597,9 +1618,10 @@ void main() {
   fbUV += u_translate;
   if (u_modulateAmount > 0.0001) fbUV = modulateUV(fbUV, gen, u_modulateAmount);
 
-  // Diffusion: last frame's image slightly blurred (four taps 0.6 px off diagonally), as a camera's optics blur real
+  // Diffusion: last frame's image slightly blurred (four taps u_diffusePx off diagonally: 0.6 px at 720p, scaled with the
+  // render size so the image smears the same at 1080p), as a camera's optics blur real
   // video feedback; it damps the pixel-scale back-and-forth that resampling and in-loop contrast otherwise amplify.
-  vec2 dd = 0.6 / u_resolution;
+  vec2 dd = u_diffusePx / u_resolution;
   vec4 prev = texture(u_prevFrame, fract(fbUV)) * (1.0 - 4.0 * u_diffuse)
     + (texture(u_prevFrame, fract(fbUV + dd)) + texture(u_prevFrame, fract(fbUV - dd))
      + texture(u_prevFrame, fract(fbUV + vec2(dd.x, -dd.y))) + texture(u_prevFrame, fract(fbUV + vec2(-dd.x, dd.y)))) * u_diffuse;
@@ -1655,7 +1677,7 @@ var FEEDBACK_UNIFORMS = [
   'u_noiseScale', 'u_camera', 'u_cameraAspect', 'u_cameraOn', 'u_cameraMirror',
   'u_hue', 'u_saturate', 'u_brightness', 'u_contrast', 'u_eqBand', 'u_eqOn',
   'u_chromakeyEnabled', 'u_chromakeyColor', 'u_chromakeyThreshold', 'u_chromakeySoftness',
-  'u_blendMode', 'u_modulateAmount', 'u_delayFrame', 'u_delayMix', 'u_diffuse', 'u_dither', 'u_frameSeed', 'u_cameraPrev', 'u_camMix'
+  'u_blendMode', 'u_modulateAmount', 'u_delayFrame', 'u_delayMix', 'u_diffuse', 'u_diffusePx', 'u_dither', 'u_frameSeed', 'u_cameraPrev', 'u_camMix'
 ];
 var feedbackProgram, displayProgram, feedbackUniforms, displayUniforms;
 function linkPrograms() {
@@ -1765,6 +1787,7 @@ function uploadFeedbackUniforms(t, p) {
   var u = feedbackUniforms, w = mixWeights(), key = hslToRgb(p.keyHue, p.keySat, p.keyLight);
   gl.uniform1i(u.u_prevFrame, 0);
   gl.uniform2f(u.u_resolution, CW, CH);
+  gl.uniform1f(u.u_diffusePx, 0.6 * (Math.min(CW, CH) / 720));
   gl.uniform1f(u.u_time, t);
   gl.uniform1f(u.u_feedback, p.feedback);
   gl.uniform1f(u.u_zoom, p.zoom);
@@ -1917,8 +1940,20 @@ var FRAME_MS = 1000 / 60;
 var nextRender = 0;
 var contextLost = false;
 
+// The loop runs on the second-screen output window's animation frames while it is open and showing (out.drive), else on
+// this window's. Each schedule carries the loop's generation, so a switch leaves exactly one loop running; that window's
+// timestamps are moved onto this window's clock (timeOrigin) so the 60 Hz grid carries on unbroken.
+var loopGen = 0, lastFrameAt = 0;
+function scheduleFrame() {
+  var g = loopGen, w = out.win && out.drive && !out.win.closed ? out.win : window;
+  var off = w === window ? 0 : w.performance.timeOrigin - performance.timeOrigin;
+  w.requestAnimationFrame(function (now) { if (g === loopGen) frame(now + off); });
+}
+function restartLoop() { loopGen++; lastFrameAt = performance.now(); scheduleFrame(); }
+
 function frame(now) {
-  requestAnimationFrame(frame);
+  scheduleFrame();
+  lastFrameAt = performance.now();
   var dt = Math.min((now - lastNow) / 1000, 0.1);
   lastNow = now;
   simTime += dt;
@@ -1929,6 +1964,7 @@ function frame(now) {
     updateCameraTexture();
     renderFeedbackPass(simTime);
     renderDisplayPass();
+    outDraw();
     lfoUi();
   } else if (rec) renderDisplayPass();   // a recording keeps running through a freeze, holding the frozen image
   if (rec) rec.capture();
@@ -1967,11 +2003,22 @@ function clearScreen() {
   lastWritten = buffers[0];
 }
 
-// After a layout change the render size can flip (720 x 1280 <-> 1280 x 720): replace the ring buffers at the new size.
-function resizeTargets() {
-  buffers.forEach(function (b) { gl.deleteFramebuffer(b.fbo); gl.deleteTexture(b.tex); });
+// After a layout change the render size can flip (720 x 1280 <-> 1280 x 720), or the second-screen output can open or
+// close (1920 x 1080): replace the ring buffers at the new size. from: [w, h] of the old buffers to carry the latest
+// frame over from, stretched to the new size (the loop then reshapes it within a second); otherwise start from black.
+function resizeTargets(from) {
+  var old = buffers, src = lastWritten;
   buffers = createRingBuffers(2);
   clearScreen();
+  if (from && src && !contextLost) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src.fbo);
+    buffers.forEach(function (b) {
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, b.fbo);
+      gl.blitFramebuffer(0, 0, from[0], from[1], 0, 0, CW, CH, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  old.forEach(function (b) { gl.deleteFramebuffer(b.fbo); gl.deleteTexture(b.tex); });
 }
 
 // Day / night colour scheme: the Style Lab (lab.js) owns the two looks and listens through window.onSchemeChange.
@@ -2154,6 +2201,119 @@ function exitPseudoFullscreen() {
 }
 document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && pseudoFs) exitPseudoFullscreen(); });
 function syncFullscreen() { fit(); }
+
+// Second screen. When the computer has more than one display (screen.isExtended, Window Management API: Chrome and
+// Edge), a Screen 2 key at the screen's top right opens the output in its own window filling the other display, at
+// 1920 x 1080 and always landscape: while it is open the loop renders at 1080p (applyRenderSize) whatever the panel's
+// orientation, and the panel's screen shows the same picture letterboxed. A click on the output makes it full screen
+// (the browser needs a gesture in that window; Escape or a double-click leaves). The key then reads Screen 1 and closes
+// the window, as does closing the window itself. The first use asks for the browser's window-management permission;
+// without it the window opens at 960 x 540 on this screen, to be dragged across.
+// The output is the WebGL canvas copied into the window's 2D canvas once per rendered frame (outDraw), and while it is
+// open the loop runs on that window's animation frames: it is the one on show, and this window may be covered or
+// minimised, which stops its frames. If the output's frames stop (it is minimised), a watchdog hands the loop back.
+function outSupported() { return 'getScreenDetails' in window && 'isExtended' in window.screen; }
+function makeOutKey() {
+  if (!ui.bezel || !outSupported()) return;
+  var w = textW('Screen 2', 9 * UL, 700, 0.08) + 18 * UL;
+  ui.outKey = key(ui.bezel[0] + ui.bezel[2] - 14 - w, ui.bezel[1] + 14, w, 22 * UK, 'Screen 2', null, { fs: 9 * UL, onClick: outputKey });
+  ui.outKey.b.style.zIndex = '5';
+  syncOutKey();
+}
+// Names what a tap does (DESIGN.md §32): Screen 2 sends the output there, Screen 1 brings it back. Hidden with one display.
+function syncOutKey() {
+  if (!ui.outKey) return;
+  var live = !!out.win;
+  ui.outKey.b.style.display = live || window.screen.isExtended ? '' : 'none';
+  ui.outKey.txt.textContent = live ? 'Screen 1' : 'Screen 2';
+  ui.outKey.b.setAttribute('aria-label', live ? 'Screen 1: close the output on the second screen' : 'Screen 2: show the output on the second screen at 1080p');
+}
+if (outSupported()) {
+  window.screen.addEventListener('change', syncOutKey);   // a display plugged in or removed
+  // Permission already given: fetch the screen list now, so a tap can open the window at once (within its gesture).
+  try {
+    navigator.permissions.query({ name: 'window-management' }).then(function (st) { if (st.state === 'granted') loadScreens(); }, function () {});
+  } catch (e) { /* unknown permission name */ }
+}
+function loadScreens() {
+  return window.getScreenDetails().then(function (d) { out.details = d; return d; });
+}
+// The display to use: the largest one that isn't showing this window.
+function outScreen(d) {
+  var cur = d.currentScreen;
+  return d.screens.filter(function (s) { return s !== cur && !(s.left === cur.left && s.top === cur.top); })
+    .sort(function (a, b) { return b.width * b.height - a.width * a.height; })[0] || null;
+}
+function outputKey() {
+  if (out.win) return closeOutput();
+  if (out.details) return openOutput(outScreen(out.details));
+  loadScreens().then(function (d) {
+    // Answering the permission prompt can outlast the tap's permission to open a window.
+    if (navigator.userActivation && !navigator.userActivation.isActive) { flashTip(ui.outKey.b, 'Tap again for screen 2'); return; }
+    openOutput(outScreen(d));
+  }, function () { openOutput(null); });
+}
+var OUT_DOC = '<!doctype html><html><head><meta charset="utf-8"><title>Video Feedback Output</title><style>' +
+  'html,body{margin:0;height:100%;background:#000;overflow:hidden}body.idle{cursor:none}' +
+  'canvas{position:fixed;inset:0;width:100%;height:100%;display:block;object-fit:contain}' +
+  '#hint{position:fixed;left:50%;bottom:7vh;transform:translateX(-50%);padding:12px 22px;border-radius:6px;background:rgba(10,10,12,0.72);' +
+  'box-shadow:0 0 0 1px rgba(255,255,255,0.18);color:#ebebeb;font:700 18px/1.2 "Segoe UI",system-ui,sans-serif;letter-spacing:0.1em;' +
+  'text-transform:uppercase;white-space:nowrap;pointer-events:none;transition:opacity 0.4s}body.fs #hint{opacity:0}' +
+  '</style></head><body><canvas id="out" width="' + OUT_W + '" height="' + OUT_H + '"></canvas><div id="hint">Click for full screen</div><script>' +
+  'var d=document,b=d.body,t=0;' +
+  'function fs(){return !!d.fullscreenElement||(innerWidth>=screen.width&&innerHeight>=screen.height)}' +
+  'function sync(){b.classList.toggle("fs",fs())}' +
+  'function go(){if(!d.fullscreenElement)d.documentElement.requestFullscreen().catch(function(){})}' +
+  'd.addEventListener("click",go);' +
+  'd.addEventListener("dblclick",function(){if(d.fullscreenElement)d.exitFullscreen()});' +
+  'd.addEventListener("keydown",function(e){if(e.key==="f"||e.key==="F"){d.fullscreenElement?d.exitFullscreen():go()}});' +
+  'd.addEventListener("fullscreenchange",sync);addEventListener("resize",sync);' +
+  'd.addEventListener("mousemove",function(){b.classList.remove("idle");clearTimeout(t);t=setTimeout(function(){b.classList.add("idle")},2000)});' +
+  'sync();<\/script></body></html>';
+// scr: the display to fill (from outScreen), or null for a window to drag there.
+function openOutput(scr) {
+  var f = scr ? 'popup,fullscreen,left=' + scr.availLeft + ',top=' + scr.availTop + ',width=' + scr.availWidth + ',height=' + scr.availHeight
+              : 'popup,width=960,height=540';
+  var w = window.open('', 'vfv-output', f);
+  if (!w) { flashTip(ui.outKey.b, 'Pop-up blocked: allow pop-ups for this page'); return false; }
+  try {
+    if (scr) { w.moveTo(scr.availLeft, scr.availTop); w.resizeTo(scr.availWidth, scr.availHeight); }   // a window left open by an earlier visit
+    w.document.open(); w.document.write(OUT_DOC); w.document.close();
+    out.ctx = w.document.getElementById('out').getContext('2d', { alpha: false });
+  } catch (e) { w.close(); flashTip(ui.outKey.b, 'Could not open the output window'); return false; }
+  out.win = w; out.drive = true;
+  w.addEventListener('pagehide', function () { if (out.win === w) closeOutput(); });
+  w.document.addEventListener('visibilitychange', function () { if (out.win === w && !w.document.hidden) { out.drive = true; restartLoop(); } });
+  clearInterval(out.watch); out.watch = setInterval(outWatch, 500);
+  applyRenderSize(true);
+  restartLoop();
+  syncOutKey();
+  flashTip(ui.outKey.b, scr ? 'Click the output for full screen' : 'Drag the output to screen 2, then click it for full screen');
+  w.focus();
+  return true;
+}
+function closeOutput() {
+  var w = out.win;
+  if (!w) return;
+  out.win = null; out.ctx = null; out.drive = false;
+  clearInterval(out.watch);
+  try { if (!w.closed) w.close(); } catch (e) { /* already gone */ }
+  applyRenderSize(true);
+  restartLoop();
+  syncOutKey();
+}
+// The window was closed (no pagehide in some browsers), or its frames stopped: give the loop back to this window.
+function outWatch() {
+  if (!out.win) return;
+  if (out.win.closed) return closeOutput();
+  if (out.drive && performance.now() - lastFrameAt > 1000) { out.drive = false; restartLoop(); }
+}
+// Copy the frame just rendered into the output window. Same size, so a straight copy; called in the task that drew it
+// (the WebGL drawing buffer isn't preserved past it).
+function outDraw() {
+  if (out.ctx) out.ctx.drawImage(glCanvas, 0, 0);
+}
+window.addEventListener('pagehide', function () { if (out.win) out.win.close(); });
 document.addEventListener('fullscreenchange', syncFullscreen);
 document.addEventListener('webkitfullscreenchange', syncFullscreen);
 
@@ -2399,6 +2559,39 @@ if (location.hash.indexOf('#shot') === 0) {
     out.glError = gl.getError(); out.errors = REPORT;
     document.getElementById('__report').textContent = JSON.stringify(out);
   })();
+} else if (location.hash.indexOf('#outtest') === 0) {
+  // Second-screen self-test (index.html#outtest; run headless with --disable-popup-blocking, as there is no tap): opens the
+  // output window on a stand-in 1920 x 1080 display, checks the render size, the carried-over image, the copy into the
+  // window and that the loop moves to the window's frames, then closes it and checks the size returns. &png adds
+  // pictures (output after 150 frames at 1080p, then at 720p) for comparing the look.
+  var outTest = function () {
+    var r = { supported: outSupported(), layout: CW + 'x' + CH }, png = /&png/.test(location.hash);
+    var mean = function (c) { var s = document.createElement('canvas'); s.width = 64; s.height = 36;
+      s.getContext('2d').drawImage(c, 0, 0, 64, 36); var d = s.getContext('2d').getImageData(0, 0, 64, 36).data, m = 0;
+      for (var i = 0; i < d.length; i += 4) m += d[i] + d[i + 1] + d[i + 2]; return +(m / (64 * 36 * 3)).toFixed(1); };
+    var pump = function (n) { for (var i = 0; i < n; i++) { simTime += 1 / 60; renderFeedbackPass(simTime); } renderDisplayPass(); outDraw(); };
+    pump(150);
+    r.opened = openOutput({ availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1080 });
+    if (!r.opened) { document.getElementById('__report').textContent = JSON.stringify(r); return; }
+    var oc = out.win.document.getElementById('out');
+    r.live = { render: CW + 'x' + CH, canvas: glCanvas.width + 'x' + glCanvas.height, outCanvas: oc.width + 'x' + oc.height, carriedMean: mean(oc), drive: out.drive, key: ui.outKey && ui.outKey.txt.textContent };
+    pump(150);
+    r.live.meanAfter150 = mean(oc);
+    if (png) { r.png1080 = oc.toDataURL('image/png'); }
+    var gen0 = loopGen, t0 = lastFrameAt;
+    setTimeout(function () {
+      r.live.loopFramesRan = lastFrameAt > t0; r.live.loopGenStable = loopGen === gen0; r.live.driveAfter = out.drive;
+      closeOutput();
+      r.closed = { render: CW + 'x' + CH, canvas: glCanvas.width + 'x' + glCanvas.height, winNull: out.win === null, key: ui.outKey && ui.outKey.txt.textContent };
+      pump(150);
+      if (png) { var c = document.createElement('canvas'); c.width = CW; c.height = CH; c.getContext('2d').drawImage(glCanvas, 0, 0); r.png720 = c.toDataURL('image/png'); }
+      r.glError = gl.getError(); r.errors = REPORT;
+      document.getElementById('__report').textContent = JSON.stringify(r);
+      document.title = "outtest " + JSON.stringify(r.live);   // readable from a visible window's debugging target list
+    }, 3000);
+  };
+  // &click: wait for a real click (a user gesture opens a separate window; without one Chrome may open a tab).
+  if (/&click/.test(location.hash)) document.addEventListener("click", outTest, { once: true }); else outTest();
 } else if (location.hash.indexOf('#rectest') === 0) {
   // Recording self-test (index.html#rectest): 180 frames (3 s) through the recorder, then the saved file's size, MP4
   // box layout, sample count, and what a <video> element decodes from it (duration, size, a non-black frame).
@@ -2450,5 +2643,5 @@ if (location.hash.indexOf('#shot') === 0) {
     }).catch(function (e) { out.startError = String(e && e.message || e); fin(); });
   })();
 } else {
-  requestAnimationFrame(function (now) { lastNow = now; requestAnimationFrame(frame); });
+  requestAnimationFrame(function (now) { lastNow = now; scheduleFrame(); });
 }

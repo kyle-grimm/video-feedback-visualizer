@@ -1232,3 +1232,46 @@ picked as for an LFO).
 Kyle asked for the triggers to start with no target. Each still starts with its own envelope shape and depth (punch,
 swell, kick), so a trigger works as soon as it's given a target. §42's "a zoom punch, a hue swell, a rotation kick"
 starting targets are gone.
+
+## 45. Second screen at 1080p (2026-12-05)
+
+Kyle asked for the output to go to a second display, if there is one, at 1080p and in landscape.
+- **Screen 2 key**, at the screen's top right (mirroring the Keys key at its top left). It shows only when the browser
+  reports more than one display (`screen.isExtended`, from the Window Management API, so Chrome and Edge only), and it
+  appears or disappears as displays are plugged in or removed. A tap opens the output in its own window filling the
+  largest other display. The key then reads **Screen 1**, and a tap on it closes that window (§32). Closing the window
+  itself does the same.
+- **Permission.** The first tap asks for the browser's window-management permission. If the answer comes too late for
+  the tap to open a window, the tip says to tap again. Once permission is granted, the screen list is fetched at load,
+  so later taps open the window at once. If permission is refused, the window opens at 960 x 540 on this screen, to be
+  dragged across.
+- **Full screen.** A browser only lets a page go full screen in response to a click in that same window, so the output
+  opens as a borderless popup sized to the display, with a "Click for full screen" hint. One click on it makes it full
+  screen. Escape, a double-click or F leaves full screen, and F enters it again. The cursor hides after 2 s without
+  movement. The window also asks for Chrome's `fullscreen` popup feature, which takes effect only where the browser
+  supports it.
+- **1080p, always landscape.** While the window is open, the loop renders at 1920 x 1080 (`applyRenderSize`; `LAY_CW` /
+  `LAY_CH` keep the layout's own size), whatever the panel's orientation. The panel's screen shows the same canvas with
+  `object-fit: contain`, so in portrait it is letterboxed. Opening or closing the window carries the current image over
+  (a scaled `blitFramebuffer`) instead of starting from black. Recording while it is open records 1080p at about
+  40 Mbps, which is within H.264 level 4.2.
+- **Same look at 1080p.** The diffusion taps were 0.6 px, a fixed pixel size, so a larger render would smear less and
+  evolve differently (§11). They are now `u_diffusePx` = 0.6 x (short side / 720): exactly 0.6 at 720p (the bench
+  fingerprints are unchanged, bit for bit) and 0.9 at 1080p. From the same start, 300 frames at 1080p and at 720p give
+  the same picture at different resolutions.
+- **Getting frames to the window.** The output window holds a 1920 x 1080 2D canvas. `outDraw` copies the WebGL canvas
+  into it after each rendered frame, in the same task. While the window is open and visible, the render loop runs on
+  *its* animation frames, with their timestamps converted to this window's clock, so the 60 Hz grid continues unbroken.
+  This matters because the output window is the one people watch, and Chrome stops animation frames in a window that is
+  covered or minimised. A generation counter keeps exactly one loop running. If the output's frames stop for 1 s (it
+  is minimised or covered), a watchdog hands the loop back to the panel's window, and the loop returns to the output
+  window when it is visible again.
+- **Self-test:** `index.html#outtest` (headless, with `--disable-popup-blocking`) opens the window on a stand-in
+  1920 x 1080 display and checks the render size, the copied image and the carried-over picture. It then closes the
+  window and checks that the size returns to the layout's. `&png` adds pictures, and `&click` waits for a real click.
+  Result: 1920 x 1080 render, canvas and output canvas, an image carried over, size back to 720 x 1280 after closing,
+  no GL errors. In a visible Chrome window, a real click opened a separate "Video Feedback Output" window. The test
+  windows were covered by other windows, so Chrome paused the output's frames and the watchdog handed the loop back as
+  designed. The output window running the loop while it is visible on a real second display has not been tried yet.
+- **For review (§32.2):** the key is on the screen rather than a sixth header key. Six header keys would narrow all of
+  them, and this key is useless with one display, so it hides then.
