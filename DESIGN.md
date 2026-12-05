@@ -1246,7 +1246,8 @@ Kyle asked for the output to go to a second display, if there is one, at 1080p a
   so later taps open the window at once. If permission is refused, the window opens at 960 x 540 on this screen, to be
   dragged across.
 - **Full screen.** A browser only lets a page go full screen in response to a click in that same window, so the output
-  opens as a borderless popup sized to the display, with a "Click for full screen" hint. One click on it makes it full
+  opens as a popup window sized to the display (with the browser's title bar until it goes full screen), with a "Click
+  for full screen" hint. One click on it makes it full
   screen. Escape, a double-click or F leaves full screen, and F enters it again. The cursor hides after 2 s without
   movement. The window also asks for Chrome's `fullscreen` popup feature, which takes effect only where the browser
   supports it.
