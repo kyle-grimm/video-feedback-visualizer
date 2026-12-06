@@ -337,9 +337,9 @@ function hslToRgb(h, s, l) {
 // Built-in layouts, chosen by the window's shape (or #portrait / #landscape in the URL):
 // Portrait, 900 x 1336: the 9:16 screen top left with the header keys under it, the Layers knobs and XY Mix pad below
 // that, and the effect knobs in two columns down the right.
-// Landscape, 1336 x 908: the same panel rotated 90 degrees clockwise and flipped horizontally (a transpose). The screen
-// stays top left but turns 16:9, the header keys stand in a column to its right, Layers and Mix sit right of that, the
-// effect knobs run in two rows along the bottom.
+// Landscape, 1336 x 908: written as the portrait panel rotated 90 degrees clockwise and flipped horizontally (a transpose).
+// The screen stays top left but turns 16:9, the header keys stand in a column to its right, Feedback over Chromakey
+// right of that, and along the bottom Layers (with the XY pad, untransposed) then Transform over Color (2026-12-05).
 // Written in portrait coordinates; pt() and box() transpose them for landscape (y gains 8 so the top nameplates clear
 // the edge).
 // -------------------------------------------------------------
@@ -349,7 +349,7 @@ var BEZ = [M, 16, LW, 980];                                      // bezel; the c
 var KEY_Y = 1008, LOW_Y = 1056, LOW_B = 1328;
 var ROW_Y0 = 8, ROW_P = (LOW_B + 8 - ROW_Y0) / 10;               // ten knob rows on the right
 var LAND = false, SW = 900, SH = LOW_B + 8, CW = 720, CH = 1280;  // orientation, stage size, render resolution
-var PAD_T = false;                                               // XY pad drawn transposed (landscape built-in layout)
+var PAD_T = false;                                               // XY pad drawn transposed (unused by the built-in layouts since 2026-12-05)
 function pt(x, y) { return LAND ? [y, x + 8] : [x, y]; }
 function box(x, y, w, h) { return LAND ? [y, x + 8, h, w] : [x, y, w, h]; }
 function secBox(b, title, fam) { return sec(b[0], b[1], b[2], b[3], title, fam); }
@@ -632,7 +632,7 @@ function gridIn(b, grid, ks, fam) {
 }
 
 function buildDefault(land) {
-  LAND = land; PAD_T = land;
+  LAND = land;
   SW = LAND ? LOW_B + 8 : 900; SH = LAND ? 908 : LOW_B + 8; CW = LAND ? 1280 : 720; CH = LAND ? 720 : 1280;
   var b = box(BEZ[0], BEZ[1], BEZ[2], BEZ[3]);
   makeScreen(b[0], b[1], b[2], b[3]);
@@ -641,25 +641,43 @@ function buildDefault(land) {
   var kn = NKEYS, kg = 10, rects = [], kh = (LW - (kn - 1) * kg) / kn;
   for (var i = 0; i < kn; i++) rects.push([BEZ[1] + BEZ[3] + 6, BEZ[0] + 8 + i * (kh + kg), 48, kh]);
   makeKeys(rects, 9);
+  // Three windows: the column beside the header keys (col), and the bottom band's left (left: rows 1-5 of the ten knob
+  // rows) and right (right: rows 6-10, out to the right edge).
+  var B = function (k) { return ROW_Y0 + ROW_P * k; };
+  var col = box(M, LOW_Y, LW, LOW_B - LOW_Y), left = box(RX, B(0) + 8, RW, B(5) - B(0) - 16), right = box(RX, B(5) + 8, RW, B(10) - B(5) - 16);
   if (page === 'adv') {
-    // Mod page, in the Main page's windows (as in portrait): Colors EQ where Layers is, Modulation over Feedback and
-    // Chromakey (rows 1-5 of buildRight), Trigger over Transform and Color (rows 6-10, out to the right edge).
-    var B = function (k) { return ROW_Y0 + ROW_P * k; };
-    buildAdvanced(box(M, LOW_Y, LW, LOW_B - LOW_Y), box(RX, B(0) + 8, RW, B(5) - B(0) - 16), box(RX, B(5) + 8, RW, B(10) - B(5) - 16), 16);
-  } else { buildLayers(); buildMix(); buildRight(); }
+    // Mod page, in the Main page's windows: Trigger in the column, Modulation over Layers' place, Colors EQ over
+    // Transform and Color (2026-12-05: the EQ and Trigger swapped places).
+    buildAdvanced(right, left, col, 16);
+  } else { buildLandLayers(left); buildLandFbCk(col); buildTransformColor(); }
   afterPanel();
 }
 
-// Layers: one control per mixer corner, laid out 2 x 2 like the pad beside it (transposed with it in landscape). The
-// section spans the pad too: the mixer belongs to Layers, with no section of its own.
-var PAD = 238;
-function buildLayers() {
-  var x = M, w = 278, top = LOW_Y + 20;
-  secBox(box(x, LOW_Y, LW, LOW_B - LOW_Y), 'Layers', 'layers');
-  var cx = [x + w / 4, x + 3 * w / 4], cy = [top + PAD / 4, top + 3 * PAD / 4];
-  [['camera', 0, 0], ['oscSize', 1, 0], ['noiseScale', 0, 1], ['shapeSides', 1, 1]].forEach(function (d) {
-    var p = pt(cx[d[1]], cy[d[2]]); makeItem(d[0], p[0], p[1], 40, { fam: 'layers' });
+// Landscape Layers, in the bottom band's left half, laid out as in portrait: the four layer controls 2 x 2 (one per
+// mixer corner), the XY pad square against the window's right edge. The section spans the pad too: the mixer belongs
+// to Layers, with no section of its own.
+function buildLandLayers(b) {
+  var m = 16, pad = b[3] - 2 * m;
+  secBox(b, 'Layers', 'layers');
+  makePad(b[0] + b[2] - m - pad, b[1] + m, pad);
+  gridIn([b[0], b[1], b[2] - m - pad, b[3]], [['camera', 'oscSize'], ['noiseScale', 'shapeSides']], 40, 'layers');
+}
+// Landscape Feedback over Chromakey, in the column beside the header keys, two controls to a row. As in portrait's
+// right column, both windows share one vertical gap between their rows and edges; they sit 16 apart.
+function buildLandFbCk(b) {
+  var ks = 42, tab = 9, sep = 16;
+  var grids = ['feedback', 'chroma'].map(function (fam) {
+    var it = SECTIONS[fam].items, rows = [];
+    for (var r = 0; r < it.length; r += 2) rows.push(it.slice(r, r + 2));
+    return rows;
   });
+  var zs = grids.map(function (g) { return gridSize(g, ks); });
+  var g = (b[3] - sep - zs.reduce(function (a, z) { return a + tab + z.h; }, 0)) / zs.reduce(function (a, z) { return a + z.n + 1; }, 0);
+  var fb = [b[0], b[1], b[2], tab + zs[0].h + (zs[0].n + 1) * g], ck = [b[0], fb[1] + fb[3] + sep, b[2], 0];
+  ck[3] = b[1] + b[3] - ck[1];
+  secBox(fb, SECTIONS.feedback.title, 'feedback'); gridIn(fb, grids[0], ks, 'feedback');
+  secBox(ck, SECTIONS.chroma.title, 'chroma'); gridIn(ck, grids[1], ks, 'chroma');
+  makeSwatch(ck[0] + 116, ck[1] - 6);
 }
 
 // Mixer: XY pad crossfading the four layers' opacity, inside the Layers section.
@@ -689,10 +707,6 @@ function padToMix(u, v) {
   u = clamp(u); v = clamp(v);
   if (PAD_T) { params.mixY = 1 - u; params.mixX = v; } else { params.mixX = u; params.mixY = 1 - v; }
   drawPad();
-}
-function buildMix() {
-  var s = box(M + 278 + 16, LOW_Y, LW - 278 - 16, LOW_B - LOW_Y);
-  makePad(s[0] + (s[2] - PAD) / 2, s[1] + 20, PAD);
 }
 // XY pad: a square glass screen of side `size` at (x, y).
 function makePad(x, y, size) {
@@ -760,29 +774,18 @@ function drawPad() {
   p.g.setAttribute('aria-valuetext', names.map(function (n, i) { return n + ' ' + Math.round(wt[i] * 100) + '%'; }).join(', '));
 }
 
-// Right column (portrait) / bottom band (landscape), ten knob rows: Feedback (rows 1-2), Chromakey (rows 3-5), then
-// Transform and Color side by side as single columns of five (rows 6-10; in landscape, two stacked rows of five).
-function buildRight() {
+// Landscape Transform and Color, rows 6-10 of the ten knob rows (written in portrait coordinates as two columns of
+// five side by side, transposed into two stacked rows of five in the bottom band's right half).
+function buildTransformColor() {
   var c1 = RX + RW / 4, c2 = RX + 3 * RW / 4, mid = RX + RW / 2;
   var B = function (k) { return ROW_Y0 + ROW_P * k; }, cy = function (i) { return ROW_Y0 + ROW_P * (i + 0.5); };
-  var ks = 42;
-  secBox(box(RX, B(0) + 8, RW, B(2) - B(0) - 16), SECTIONS.feedback.title, 'feedback');
-  var ck = box(RX, B(2) + 8, RW, B(5) - B(2) - 16);
-  secBox(ck, SECTIONS.chroma.title, 'chroma');
   secBox(box(RX, B(5) + 8, RW / 2 - 8, B(10) - B(5) - 16), SECTIONS.transform.title, 'transform');
   secBox(box(mid + 8, B(5) + 8, RW / 2 - 8, B(10) - B(5) - 16), SECTIONS.color.title, 'color');
-  var place = function (fam, cols, row0) {
-    SECTIONS[fam].items.forEach(function (id, i) {
-      var p = pt(cols[i % cols.length], cy(row0 + Math.floor(i / cols.length)));
-      if (LAND && fam === 'feedback' && i < 2) p[0] += 24;   // room for the Blend Mode legend inside the window's left edge
-      makeItem(id, p[0], p[1], ks, { fam: fam });
-    });
+  var place = function (fam, cx) {
+    SECTIONS[fam].items.forEach(function (id, i) { var p = pt(cx, cy(5 + i)); makeItem(id, p[0], p[1], 42, { fam: fam }); });
   };
-  place('feedback', [c1, c2], 0);
-  place('chroma', [c1, c2], 2);
-  place('transform', [c1], 5);
-  place('color', [c2], 5);
-  if (page !== 'adv') makeSwatch(ck[0] + 116, ck[1] - 6);
+  place('transform', c1);
+  place('color', c2);
 }
 
 // Mod page: Colors (eq), the LFO window (lfo) and the Trigger window (trig), each [x, y, w, h] in stage coordinates; m

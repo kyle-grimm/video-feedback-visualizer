@@ -1276,3 +1276,19 @@ Kyle asked for the output to go to a second display, if there is one, at 1080p a
   designed. The output window running the loop while it is visible on a real second display has not been tried yet.
 - **For review (§32.2):** the key is on the screen rather than a sixth header key. Six header keys would narrow all of
   them, and this key is useless with one display, so it hides then.
+
+## 46. Landscape: Layers bottom left, Feedback and Chromakey on the right; Mod: EQ and Trigger swapped (2026-12-05)
+
+Kyle asked for two changes to the landscape layout.
+- **Main page.** Layers moves to the left half of the bottom band, where Feedback and Chromakey were
+  (`buildLandLayers`). It is laid out as in portrait: the four layer controls 2 x 2 on the left, and the XY pad square
+  against the window's right edge, 276 px (was 238). The pad is no longer transposed, so its corners line up with the
+  controls beside it as in portrait (Camera top left, Osc top right, Noise bottom left, Shape bottom right). The mix
+  values are unchanged; only where the dot is drawn moves. Feedback over Chromakey take the column beside the header
+  keys (`buildLandFbCk`), two controls to a row. As in portrait's right column, both windows share one vertical gap
+  between their rows and edges, and the two windows sit 16 px apart. Transform over Color stay where they were
+  (`buildTransformColor`). `buildLayers`, `buildMix` and the Feedback and Chromakey half of `buildRight` are gone.
+- **Mod page.** Colors EQ and Trigger swapped places. Trigger is now the column beside the header keys and uses its
+  tall arrangement (screen, then the knobs two to a row with Target beside Depth). Colors EQ spans the right half of
+  the bottom band. Modulation is unchanged, in the bottom band's left half. The Mod page still uses the Main page's
+  three window boxes.
